@@ -1,8 +1,10 @@
 import cv2
 import numpy as np
 
-# Load the pool table image
-image = cv2.imread("images/pool_table.JPG")
+# Enter image name, this way I can test different pictures whitout changing the code
+image_name = input("Enter the image name: ")
+
+image = cv2.imread("images/" + image_name)
 
 if image is None:
     print("error: image couldn't be loaded")
@@ -49,9 +51,10 @@ table = max(contours, key=cv2.contourArea)
 table_hull = cv2.convexHull(table)
 table_mask = np.zeros_like(green_mask)
 
-#Calculate the distance of each pixel from the edge of the table
+# Fill the detected table area with white
 cv2.drawContours(table_mask, [table_hull], -1, 255, -1)
 
+#Calculate the distance of each pixel from the edge of the table
 distance_from_edge = cv2.distanceTransform(
     table_mask, cv2.DIST_L2, 5
 )
@@ -67,7 +70,7 @@ upper_red2 = np.array([179, 255, 255])
 red_mask1 = cv2.inRange(hsv, lower_red1, upper_red1)
 red_mask2 = cv2.inRange(hsv, lower_red2, upper_red2)
 
-# Combine both red marks into a single one
+# Combine both red masks into a single one
 red_mask = cv2.bitwise_or(red_mask1, red_mask2)
 
 # Yellow colour range
@@ -105,6 +108,80 @@ yellow_mask = cv2.bitwise_and(yellow_mask, table_mask)
 white_mask = cv2.bitwise_and(white_mask, table_mask)
 black_mask = cv2.bitwise_and(black_mask, table_mask)
 
+# Separate balls of the same colour that are touching each other
+def separate_balls(mask):
+     
+    separated_mask = mask.copy()
+
+    # Find the boundaries of each object
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    for contour in contours:
+
+        area = cv2.contourArea(contour)
+
+        if area <= 50:
+            continue
+
+        (x, y), radius = cv2.minEnclosingCircle(contour)
+
+        fill_ratio = area / (np.pi * radius ** 2)
+
+        # Skip objects that are already considered individual balls
+        if fill_ratio >= 0.4:
+            continue
+
+        object_mask = np.zeros_like(mask)
+
+        cv2.drawContours(object_mask, [contour], -1, 255, -1)
+
+        # Calculate the distance of each white pixel from the nearest black pixel
+        distance = cv2.distanceTransform(
+            object_mask, cv2.DIST_L2, 5
+        )
+
+        # Keep pixels above 90% of the maximum distance to identify potential ball centres
+        _, centres = cv2.threshold(
+            distance, 0.9 * distance.max(), 255, 0
+        )
+
+        centres = centres.astype(np.uint8)
+
+        count, labels, stats, coordinates = cv2.connectedComponentsWithStats(
+            centres
+        )
+
+        # Check if two centres were found, the background is also counted
+        if count == 3:
+
+            # Get the coordinates of both centres
+            x1, y1 = coordinates[1]
+            x2, y2 = coordinates[2]
+
+            #Calculate the midpoint between the two balls
+            middle_x = (x1 + x2) / 2
+            middle_y = (y1 + y2) / 2
+
+            dx = x2 - x1
+            dy = y2 - y1
+
+            # Calculate two points to draw a perpendicular line between the balls
+            point1 = (int(middle_x - dy), int(middle_y + dx))
+            point2 = (int(middle_x + dy), int(middle_y - dx))
+
+            dividing_line = np.zeros_like(mask)
+
+            cv2.line(dividing_line, point1, point2, 255, 2)
+
+            # Remove the pixels where the line crosses the object to separate the balls
+            separated_mask[(dividing_line == 255) &
+                           (object_mask == 255)] = 0
+
+    return separated_mask
 
 # Detect balls based on their colour and store their coordinates
 def detect_balls(mask, colour, name):
@@ -128,31 +205,41 @@ def detect_balls(mask, colour, name):
             # Calculate centre and radius of the balls 
             (x, y), radius = cv2.minEnclosingCircle(contour)
 
+            # Calculate the area of the circle using pi * radius squared
             circle_area = np.pi * radius ** 2
 
+            # Check how much of the circle is occupied by the detected object
             fill_ratio = area / circle_area
 
-            # Ignore objects that fill less than 40% of the circle
-            # I needed this because OpenCV was incorrectly detecting small white dots around the photo
-            if fill_ratio < 0.4:
+            minimum_fill = 0.4
+
+            if name == "Black":
+                minimum_fill = 0.39
+
+            # Ignore objects that don't meet the minimum fill ratio
+            # Added because the white lines on the cushions were detected as balls
+            if fill_ratio < minimum_fill:
                 continue
 
             x = int(x)
             y = int(y)
             radius = int(radius)
 
+            # Additional checks for the black ball
             if name == "Black":
 
                 # Ignore objects too close to the edge to avoid detecting pockets
                 if distance_from_edge[y, x] < 1.5 * radius:
                     continue
 
+                # Combine all previously detected balls into one list
                 other_balls = red_balls + yellow_balls + white_balls
 
                 is_shadow = False
 
                 for ball_x, ball_y, ball_radius in other_balls:
 
+                    # Calculate the distance between the centres of the two objects
                     distance = np.hypot(
                         x - ball_x, y - ball_y
                     )
@@ -163,7 +250,7 @@ def detect_balls(mask, colour, name):
                         is_shadow = True
                         break
 
-                 # Skip if shadow
+                # Skip the object if it is identified as a shadow
                 if is_shadow:
                     continue
 
@@ -182,6 +269,7 @@ def detect_balls(mask, colour, name):
 
     return balls
 
+red_mask = separate_balls(red_mask)
 
 # Detect red balls 
 red_balls = detect_balls(
@@ -189,6 +277,8 @@ red_balls = detect_balls(
     (0, 0, 255),
     "Red"
 )
+
+yellow_mask = separate_balls(yellow_mask)
 
 # Detect yellow balls
 yellow_balls = detect_balls(
