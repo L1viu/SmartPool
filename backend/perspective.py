@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 from table_detector import detect_table
+from virtual_table import create_virtual_table
 
 image_name = input("Enter the image name: ")
 
@@ -173,6 +174,21 @@ def correct_perspective():
     display_image = cv2.resize(corrected_image, (350, 700))
 
     cv2.imshow("Corrected Perspective", display_image)
+
+    #Need to pass the transformed all coordinates to virtual_table.py to recreate the pool table
+    virtual_table = create_virtual_table(
+        transformed_red,
+        transformed_yellow,
+        transformed_white,
+        transformed_black
+    )
+    
+    virtual_display = cv2.resize(
+        virtual_table, (370, 700)
+    )
+
+    # Display virtual pool table
+    cv2.imshow("Virtual Pool Table", virtual_display)
 
     print("Perspective correction successful")
     print("Transformation matrix:")
